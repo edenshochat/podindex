@@ -46,6 +46,180 @@ logging.basicConfig(
 )
 
 
+class DatePickerDialog(tk.Toplevel):
+    """Simple calendar date picker dialog."""
+
+    def __init__(self, parent, title="Select Date", initial_date=None):
+        super().__init__(parent)
+        self.title(title)
+        self.transient(parent)
+        self.grab_set()
+
+        self.result = None
+
+        # Initialize to current date or provided date
+        if initial_date:
+            try:
+                self.current_date = datetime.strptime(initial_date, '%Y-%m-%d')
+            except ValueError:
+                self.current_date = datetime.now()
+        else:
+            self.current_date = datetime.now()
+
+        self.selected_date = self.current_date
+
+        self._create_widgets()
+        self._update_calendar()
+
+        # Center on parent
+        self.geometry(f"+{parent.winfo_rootx() + 50}+{parent.winfo_rooty() + 50}")
+
+        self.wait_window(self)
+
+    def _create_widgets(self):
+        """Create calendar widgets."""
+        # Navigation frame
+        nav_frame = ttk.Frame(self)
+        nav_frame.pack(fill=tk.X, padx=5, pady=5)
+
+        ttk.Button(nav_frame, text="◀◀", width=3, command=self._prev_year).pack(side=tk.LEFT)
+        ttk.Button(nav_frame, text="◀", width=3, command=self._prev_month).pack(side=tk.LEFT)
+
+        self.month_year_label = ttk.Label(nav_frame, text="", font=('Arial', 11, 'bold'))
+        self.month_year_label.pack(side=tk.LEFT, expand=True)
+
+        ttk.Button(nav_frame, text="▶", width=3, command=self._next_month).pack(side=tk.RIGHT)
+        ttk.Button(nav_frame, text="▶▶", width=3, command=self._next_year).pack(side=tk.RIGHT)
+
+        # Calendar frame
+        self.cal_frame = ttk.Frame(self)
+        self.cal_frame.pack(fill=tk.BOTH, expand=True, padx=5)
+
+        # Day headers
+        days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+        for i, day in enumerate(days):
+            lbl = ttk.Label(self.cal_frame, text=day, font=('Arial', 9, 'bold'))
+            lbl.grid(row=0, column=i, padx=2, pady=2)
+
+        # Day buttons (6 rows x 7 cols)
+        self.day_buttons = []
+        for row in range(6):
+            row_buttons = []
+            for col in range(7):
+                btn = tk.Button(
+                    self.cal_frame,
+                    text="",
+                    width=3,
+                    relief=tk.FLAT,
+                    command=lambda r=row, c=col: self._select_day(r, c)
+                )
+                btn.grid(row=row + 1, column=col, padx=1, pady=1)
+                row_buttons.append(btn)
+            self.day_buttons.append(row_buttons)
+
+        # Button frame
+        btn_frame = ttk.Frame(self)
+        btn_frame.pack(fill=tk.X, padx=5, pady=5)
+
+        ttk.Button(btn_frame, text="Today", command=self._select_today).pack(side=tk.LEFT)
+        ttk.Button(btn_frame, text="Cancel", command=self.destroy).pack(side=tk.RIGHT)
+        ttk.Button(btn_frame, text="OK", command=self._confirm).pack(side=tk.RIGHT, padx=5)
+
+    def _update_calendar(self):
+        """Update calendar display for current month."""
+        import calendar
+
+        self.month_year_label.config(
+            text=self.current_date.strftime('%B %Y')
+        )
+
+        # Get calendar for month
+        cal = calendar.Calendar(firstweekday=0)  # Monday first
+        month_days = cal.monthdayscalendar(
+            self.current_date.year,
+            self.current_date.month
+        )
+
+        # Pad to 6 rows
+        while len(month_days) < 6:
+            month_days.append([0] * 7)
+
+        today = datetime.now().date()
+
+        for row_idx, week in enumerate(month_days):
+            for col_idx, day in enumerate(week):
+                btn = self.day_buttons[row_idx][col_idx]
+
+                if day == 0:
+                    btn.config(text="", state=tk.DISABLED, bg='#f0f0f0')
+                else:
+                    btn.config(text=str(day), state=tk.NORMAL)
+
+                    # Highlight today
+                    current = datetime(
+                        self.current_date.year,
+                        self.current_date.month,
+                        day
+                    ).date()
+
+                    if current == today:
+                        btn.config(bg='#e3f2fd')
+                    elif current == self.selected_date.date():
+                        btn.config(bg='#2196f3', fg='white')
+                    else:
+                        btn.config(bg='white', fg='black')
+
+    def _prev_month(self):
+        """Go to previous month."""
+        if self.current_date.month == 1:
+            self.current_date = self.current_date.replace(year=self.current_date.year - 1, month=12)
+        else:
+            self.current_date = self.current_date.replace(month=self.current_date.month - 1)
+        self._update_calendar()
+
+    def _next_month(self):
+        """Go to next month."""
+        if self.current_date.month == 12:
+            self.current_date = self.current_date.replace(year=self.current_date.year + 1, month=1)
+        else:
+            self.current_date = self.current_date.replace(month=self.current_date.month + 1)
+        self._update_calendar()
+
+    def _prev_year(self):
+        """Go to previous year."""
+        self.current_date = self.current_date.replace(year=self.current_date.year - 1)
+        self._update_calendar()
+
+    def _next_year(self):
+        """Go to next year."""
+        self.current_date = self.current_date.replace(year=self.current_date.year + 1)
+        self._update_calendar()
+
+    def _select_day(self, row, col):
+        """Select a day from the calendar."""
+        btn = self.day_buttons[row][col]
+        day_text = btn.cget('text')
+        if day_text:
+            day = int(day_text)
+            self.selected_date = datetime(
+                self.current_date.year,
+                self.current_date.month,
+                day
+            )
+            self._update_calendar()
+
+    def _select_today(self):
+        """Select today's date."""
+        self.selected_date = datetime.now()
+        self.current_date = self.selected_date
+        self._update_calendar()
+
+    def _confirm(self):
+        """Confirm selection and close."""
+        self.result = self.selected_date.strftime('%Y-%m-%d')
+        self.destroy()
+
+
 class EpisodeStatus(Enum):
     """Status states for an episode in the pipeline."""
     PENDING = auto()
@@ -200,9 +374,49 @@ class RSSHoundApp:
 
         ttk.Label(url_frame, text="RSS Feed URL:", width=15).pack(side=tk.LEFT)
         self.url_entry = ttk.Entry(url_frame, textvariable=self.rss_url_var, width=80)
-        self.url_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(5, 10))
+        self.url_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(5, 0))
 
-        ttk.Button(url_frame, text="Fetch", command=self._fetch_feed).pack(side=tk.LEFT)
+        # Date filtering row (with Fetch button on right)
+        date_filter_frame = ttk.Frame(input_frame)
+        date_filter_frame.pack(fill=tk.X, pady=5)
+
+        ttk.Label(date_filter_frame, text="Date Filter:", width=15).pack(side=tk.LEFT)
+        self.date_combo = ttk.Combobox(
+            date_filter_frame,
+            textvariable=self.date_filter_var,
+            values=["1 week", "1 month", "3 months", "6 months", "1 year", "All episodes", "Custom range..."],
+            width=15,
+            state="readonly"
+        )
+        self.date_combo.pack(side=tk.LEFT, padx=(5, 10))
+        self.date_combo.bind("<<ComboboxSelected>>", self._on_date_filter_changed)
+
+        # Date range inputs (initially hidden)
+        self.date_range_frame = ttk.Frame(date_filter_frame)
+
+        ttk.Label(self.date_range_frame, text="From:").pack(side=tk.LEFT, padx=(0, 5))
+        self.start_date_entry = ttk.Entry(self.date_range_frame, textvariable=self.date_range_start_var, width=12)
+        self.start_date_entry.pack(side=tk.LEFT, padx=(0, 2))
+        ttk.Button(
+            self.date_range_frame,
+            text="📅",
+            width=3,
+            command=self._pick_start_date
+        ).pack(side=tk.LEFT, padx=(0, 10))
+
+        ttk.Label(self.date_range_frame, text="To:").pack(side=tk.LEFT, padx=(0, 5))
+        self.end_date_entry = ttk.Entry(self.date_range_frame, textvariable=self.date_range_end_var, width=12)
+        self.end_date_entry.pack(side=tk.LEFT, padx=(0, 2))
+        ttk.Button(
+            self.date_range_frame,
+            text="📅",
+            width=3,
+            command=self._pick_end_date
+        ).pack(side=tk.LEFT)
+
+        # Fetch button on right side of date filter row
+        self.fetch_button = ttk.Button(date_filter_frame, text="Fetch", command=self._fetch_feed)
+        self.fetch_button.pack(side=tk.RIGHT, padx=(10, 0))
 
         # Target Directory
         dir_frame = ttk.Frame(input_frame)
@@ -213,34 +427,6 @@ class RSSHoundApp:
         self.dir_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(5, 10))
 
         ttk.Button(dir_frame, text="Browse...", command=self._browse_directory).pack(side=tk.LEFT)
-
-        # Options row 1 - Date filtering
-        options_frame = ttk.Frame(input_frame)
-        options_frame.pack(fill=tk.X, pady=5)
-
-        ttk.Label(options_frame, text="Date Filter:", width=15).pack(side=tk.LEFT)
-        self.date_combo = ttk.Combobox(
-            options_frame,
-            textvariable=self.date_filter_var,
-            values=["1 week", "1 month", "3 months", "6 months", "1 year", "All episodes", "Custom range..."],
-            width=15,
-            state="readonly"
-        )
-        self.date_combo.pack(side=tk.LEFT, padx=(5, 10))
-        self.date_combo.bind("<<ComboboxSelected>>", self._on_date_filter_changed)
-
-        # Date range inputs (initially hidden)
-        self.date_range_frame = ttk.Frame(options_frame)
-
-        ttk.Label(self.date_range_frame, text="From:").pack(side=tk.LEFT, padx=(0, 5))
-        self.start_date_entry = ttk.Entry(self.date_range_frame, textvariable=self.date_range_start_var, width=12)
-        self.start_date_entry.pack(side=tk.LEFT, padx=(0, 10))
-
-        ttk.Label(self.date_range_frame, text="To:").pack(side=tk.LEFT, padx=(0, 5))
-        self.end_date_entry = ttk.Entry(self.date_range_frame, textvariable=self.date_range_end_var, width=12)
-        self.end_date_entry.pack(side=tk.LEFT, padx=(0, 5))
-
-        ttk.Label(self.date_range_frame, text="(YYYY-MM-DD)", font=('Arial', 8)).pack(side=tk.LEFT)
 
         # Options row 2 - Concurrency settings
         options_frame2 = ttk.Frame(input_frame)
@@ -453,6 +639,26 @@ class RSSHoundApp:
         else:
             # Hide date range inputs
             self.date_range_frame.pack_forget()
+
+    def _pick_start_date(self):
+        """Open date picker for start date."""
+        dialog = DatePickerDialog(
+            self.root,
+            "Select Start Date",
+            self.date_range_start_var.get()
+        )
+        if dialog.result:
+            self.date_range_start_var.set(dialog.result)
+
+    def _pick_end_date(self):
+        """Open date picker for end date."""
+        dialog = DatePickerDialog(
+            self.root,
+            "Select End Date",
+            self.date_range_end_var.get()
+        )
+        if dialog.result:
+            self.date_range_end_var.set(dialog.result)
 
     def _fetch_feed(self):
         """Fetch and parse the RSS feed."""
@@ -1149,18 +1355,80 @@ class RSSHoundApp:
             json.dump(result, f, indent=2, ensure_ascii=False)
 
     def _update_episodes_file(self, completed_episodes: List[Episode], lock: threading.Lock):
-        """Update the shared episodes.txt with speaker information."""
+        """Update the shared episodes.txt with speaker information.
+
+        This file serves as:
+        1. A summary of all processed episodes
+        2. Cross-episode context for speaker identification
+        3. Input for re-enrichment cycles (especially for unidentified speakers)
+        """
         with self.episodes_file_lock:
             episodes_file = Path(self.target_dir_var.get()) / "episodes.txt"
 
             with lock:
                 sorted_episodes = sorted(completed_episodes, key=lambda e: e.index)
 
+            # Count statistics
+            total_speakers_identified = 0
+            total_speakers_unknown = 0
+            episodes_needing_enrichment = []
+
             lines = []
             lines.append("=" * 80)
             lines.append("PODCAST EPISODES - PROCESSED BY RSS HOUND")
             lines.append(f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
             lines.append(f"Total Episodes: {len(sorted_episodes)}")
+            lines.append("=" * 80)
+            lines.append("")
+
+            # Summary section for cross-episode context
+            lines.append("IDENTIFIED SPEAKERS ACROSS ALL EPISODES:")
+            lines.append("-" * 40)
+
+            # Collect all identified speakers across episodes
+            all_speakers = {}  # name -> {roles, episodes, confidence}
+            for ep in sorted_episodes:
+                if ep.speakers:
+                    for speaker_label, info in ep.speakers.items():
+                        name = info.get('name', 'Unknown')
+                        if name and name != 'Unknown':
+                            if name not in all_speakers:
+                                all_speakers[name] = {
+                                    'roles': set(),
+                                    'episodes': [],
+                                    'confidences': []
+                                }
+                            role = info.get('role', '')
+                            if role:
+                                all_speakers[name]['roles'].add(role)
+                            all_speakers[name]['episodes'].append(ep.title[:50])
+                            all_speakers[name]['confidences'].append(info.get('confidence', 'unknown'))
+                            total_speakers_identified += 1
+                        else:
+                            total_speakers_unknown += 1
+
+            # Output identified speakers summary
+            if all_speakers:
+                for name, data in sorted(all_speakers.items()):
+                    roles_str = ', '.join(data['roles']) if data['roles'] else 'No role identified'
+                    episode_count = len(data['episodes'])
+                    # Most common confidence
+                    confidences = data['confidences']
+                    high_conf = confidences.count('high')
+                    med_conf = confidences.count('medium')
+                    conf_str = 'high' if high_conf > med_conf else ('medium' if med_conf > 0 else 'low')
+
+                    lines.append(f"  {name}")
+                    lines.append(f"    Role: {roles_str}")
+                    lines.append(f"    Appears in: {episode_count} episode(s) [confidence: {conf_str}]")
+            else:
+                lines.append("  (No speakers identified yet)")
+
+            lines.append("")
+            lines.append(f"Statistics: {total_speakers_identified} identified, {total_speakers_unknown} unknown")
+            lines.append("")
+            lines.append("=" * 80)
+            lines.append("EPISODE DETAILS:")
             lines.append("=" * 80)
             lines.append("")
 
@@ -1179,15 +1447,63 @@ class RSSHoundApp:
                 if ep.enriched_path and ep.enriched_path.exists():
                     lines.append(f"  Enriched: {ep.enriched_path.name}")
 
+                # Speaker identification details
                 if ep.speakers:
+                    identified_count = 0
+                    unknown_count = 0
+                    unknown_labels = []
+
                     lines.append("  Speakers:")
                     for speaker_label, info in ep.speakers.items():
                         name = info.get('name', 'Unknown')
                         role = info.get('role', '')
                         confidence = info.get('confidence', 'unknown')
-                        role_str = f" ({role})" if role else ""
-                        lines.append(f"    {speaker_label}: {name}{role_str} [{confidence}]")
+                        evidence = info.get('evidence', [])
 
+                        if name and name != 'Unknown':
+                            identified_count += 1
+                            role_str = f" ({role})" if role else ""
+                            lines.append(f"    {speaker_label}: {name}{role_str} [confidence: {confidence}]")
+                            # Include evidence for context
+                            if evidence:
+                                for ev in evidence[:2]:  # First 2 pieces of evidence
+                                    lines.append(f"      - {ev[:100]}...")  # Truncate long evidence
+                        else:
+                            unknown_count += 1
+                            unknown_labels.append(speaker_label)
+                            lines.append(f"    {speaker_label}: UNIDENTIFIED [needs enrichment]")
+
+                    # Flag episodes needing re-enrichment
+                    if unknown_count > 0:
+                        lines.append(f"  ** NEEDS RE-ENRICHMENT: {unknown_count} unidentified speaker(s): {', '.join(unknown_labels)}")
+                        episodes_needing_enrichment.append((ep.index, ep.title, unknown_labels))
+                else:
+                    lines.append("  Speakers: (not yet analyzed)")
+                    lines.append("  ** NEEDS ENRICHMENT: No speaker analysis performed")
+                    episodes_needing_enrichment.append((ep.index, ep.title, ['all']))
+
+                # Add error info if failed
+                if ep.error:
+                    lines.append(f"  Error: {ep.error}")
+
+                lines.append("")
+
+            # Add section for episodes needing enrichment
+            if episodes_needing_enrichment:
+                lines.append("=" * 80)
+                lines.append("EPISODES REQUIRING RE-ENRICHMENT:")
+                lines.append("=" * 80)
+                lines.append("")
+                lines.append("The following episodes have unidentified speakers and may benefit")
+                lines.append("from another enrichment cycle with cross-episode context:")
+                lines.append("")
+                for idx, title, labels in episodes_needing_enrichment:
+                    labels_str = ', '.join(labels) if labels != ['all'] else 'all speakers'
+                    lines.append(f"  Episode {idx}: {title[:60]}...")
+                    lines.append(f"    Unidentified: {labels_str}")
+                lines.append("")
+                lines.append("To re-enrich, use the cross-episode context above to help identify")
+                lines.append("recurring hosts or guests based on other episodes.")
                 lines.append("")
 
             with open(episodes_file, 'w', encoding='utf-8') as f:

@@ -47,6 +47,15 @@ logging.basicConfig(
 class SpeakerIdentifier:
     """Identifies speakers in podcast transcripts using Gemini LLM."""
 
+    # Patterns that indicate speaker introductions
+    INTRO_PATTERNS = [
+        "I'm ", "I am ", "My name is ", "This is ",
+        "Welcome to ", "I'm your host", "your host",
+        "My guest today", "Our guest today", "Joining me today",
+        "professor of", "Professor of", "CEO of", "founder of",
+        "Dr. ", "Doctor "
+    ]
+
     def __init__(self, api_key: str, model: str = 'gemini-2.5-flash'):
         """
         Initialize speaker identifier.
@@ -57,61 +66,244 @@ class SpeakerIdentifier:
         """
         self.client = genai.Client(api_key=api_key)
         self.model = model
+        self.episodes_context = None  # Cross-episode context from episodes.txt
         logging.info(f'Speaker identifier initialized with {model}')
 
-    def analyze_speakers(self, transcript_text: str, episode_title: str = "Unknown") -> Dict:
+    def load_episodes_context(self, episodes_file: Path) -> None:
+        """
+        Load cross-episode context from episodes.txt file.
+
+        Args:
+            episodes_file: Path to episodes.txt with speaker information
+        """
+        if not episodes_file.exists():
+            logging.debug(f'No episodes.txt found at {episodes_file}')
+            return
+
+        try:
+            with open(episodes_file, 'r', encoding='utf-8') as f:
+                content = f.read()
+            self.episodes_context = content
+            logging.info(f'Loaded cross-episode context from {episodes_file}')
+        except Exception as e:
+            logging.warning(f'Could not load episodes context: {e}')
+
+    def _find_intro_sections(self, transcript_text: str) -> List[str]:
+        """
+        Find sections of text that likely contain speaker introductions.
+
+        Args:
+            transcript_text: Full transcript text
+
+        Returns:
+            List of text sections containing potential introductions
+        """
+        intro_sections = []
+        lines = transcript_text.split('\n')
+
+        for i, line in enumerate(lines):
+            for pattern in self.INTRO_PATTERNS:
+                if pattern.lower() in line.lower():
+                    # Extract context: 3 lines before and 5 lines after
+                    start = max(0, i - 3)
+                    end = min(len(lines), i + 6)
+                    section = '\n'.join(lines[start:end])
+                    if section not in intro_sections:
+                        intro_sections.append(section)
+                    break
+
+        return intro_sections
+
+    def _extract_speaker_labels(self, transcript_text: str) -> List[str]:
+        """
+        Extract all unique speaker labels from transcript.
+
+        Args:
+            transcript_text: Full transcript text
+
+        Returns:
+            List of speaker labels (e.g., ['Speaker A', 'Speaker B', 'Speaker C'])
+        """
+        import re
+        pattern = r'\[([^\]]+)\]:'
+        matches = re.findall(pattern, transcript_text)
+        return list(dict.fromkeys(matches))  # Preserve order, remove duplicates
+
+    def _build_analysis_text(self, transcript_text: str, max_chars: int = 15000) -> str:
+        """
+        Build optimized text for analysis by sampling strategically.
+
+        Includes:
+        - Beginning of transcript (first 5000 chars)
+        - Sections with introduction patterns
+        - Middle section sample
+
+        Args:
+            transcript_text: Full transcript text
+            max_chars: Maximum characters to include
+
+        Returns:
+            Optimized analysis text
+        """
+        sections = []
+
+        # 1. Always include beginning (first 5000 chars) - often has introductions
+        beginning = transcript_text[:5000]
+        sections.append(("BEGINNING OF TRANSCRIPT:", beginning))
+
+        # 2. Find and include introduction sections
+        intro_sections = self._find_intro_sections(transcript_text)
+        for i, section in enumerate(intro_sections[:5]):  # Max 5 intro sections
+            # Skip if already in beginning
+            if section in beginning:
+                continue
+            sections.append((f"SECTION WITH INTRODUCTION PATTERN {i+1}:", section))
+
+        # 3. Sample from middle if we have room
+        total_len = sum(len(s[1]) for s in sections)
+        if total_len < max_chars - 2000:
+            middle_start = len(transcript_text) // 3
+            middle_section = transcript_text[middle_start:middle_start + 2000]
+            sections.append(("MIDDLE SECTION SAMPLE:", middle_section))
+
+        # Build final text
+        result_parts = []
+        for label, content in sections:
+            result_parts.append(f"\n--- {label} ---\n{content}")
+
+        return '\n'.join(result_parts)
+
+    def analyze_speakers(
+        self,
+        transcript_text: str,
+        episode_title: str = "Unknown",
+        retry_with_more_context: bool = True
+    ) -> Dict:
         """
         Analyze transcript to identify speakers.
 
         Args:
             transcript_text: Full transcript text with speaker labels
             episode_title: Episode title for context
+            retry_with_more_context: Whether to retry with more text if first pass fails
 
         Returns:
             Dict with speaker mappings and analysis
         """
-        # Extract first 8000 characters for analysis (to stay within token limits)
-        analysis_text = transcript_text[:8000] if len(transcript_text) > 8000 else transcript_text
+        # Extract speaker labels first
+        speaker_labels = self._extract_speaker_labels(transcript_text)
+        logging.info(f'Found {len(speaker_labels)} speaker labels: {speaker_labels}')
+
+        # Build optimized analysis text
+        analysis_text = self._build_analysis_text(transcript_text)
+
+        # Build cross-episode context hint
+        context_hint = ""
+        if self.episodes_context:
+            context_hint = f"""
+CROSS-EPISODE CONTEXT (speakers identified in other episodes of this podcast):
+{self.episodes_context[:3000]}
+
+Use this context to help identify recurring hosts or guests.
+"""
+
+        # Build dynamic speaker template based on actual labels found
+        speaker_template = {}
+        for label in speaker_labels:
+            speaker_template[label] = {
+                "name": "<identified name or 'Unknown'>",
+                "role": "<title/role if mentioned>",
+                "confidence": "<high|medium|low>",
+                "evidence": ["<clue 1>", "<clue 2>"]
+            }
 
         prompt = f"""Analyze this podcast transcript to identify who each speaker is.
 
-Episode: {episode_title}
-
-Transcript excerpt:
+Episode Title: {episode_title}
+Speaker Labels Found: {', '.join(speaker_labels)}
+{context_hint}
 {analysis_text}
 
-Analyze the conversation to determine:
-1. Who is each speaker (real name, role, title)?
-2. What clues reveal their identity (self-introductions, how others address them, context)?
-3. What is the format/structure of this podcast (interview, panel, solo, etc.)?
+TASK: Identify each speaker by analyzing:
+1. Direct introductions ("I'm [Name]", "My name is [Name]", "I'm your host [Name]")
+2. How others address them ("Thanks [Name]", "Dr. [Name]")
+3. Self-references to roles ("As a professor of...", "In my practice...")
+4. Episode title clues (often contains guest name)
+5. Podcast intro patterns ("Welcome to [Podcast Name]", "I'm [Host] and my guest today is [Guest]")
 
-Look for:
-- Direct introductions ("I'm John Smith, CEO of...")
-- How speakers address each other ("Thanks for having me, Sarah")
-- References to roles/companies ("As the founder of X...")
-- Host vs guest dynamics
+IMPORTANT:
+- The episode title "{episode_title}" may contain the guest's name
+- Look for patterns like "I'm [Name] and I'm a professor of [Field]"
+- Look for "My guest today is [Name]" or "Welcome [Name]"
+- If a speaker introduces themselves, that's HIGH confidence
+- If only referenced by others, that's MEDIUM confidence
+- Keep evidence brief (max 2 items, short quotes only)
+- If multiple speaker labels appear to be the same person (e.g., transcription error), note this
 
-Respond with ONLY valid JSON:
+Respond with ONLY valid JSON (no markdown, no explanation):
 {{
   "podcast_format": "<interview|panel|solo|conversation>",
-  "host_role": "<which speaker label is the host, if applicable>",
-  "speakers": {{
-    "Speaker A": {{
-      "name": "<identified name or 'Unknown'>",
-      "role": "<title/role if mentioned>",
-      "confidence": "<high|medium|low>",
-      "evidence": ["<clue 1>", "<clue 2>"]
-    }},
-    "Speaker B": {{
-      "name": "<identified name or 'Unknown'>",
-      "role": "<title/role if mentioned>",
-      "confidence": "<high|medium|low>",
-      "evidence": ["<clue 1>", "<clue 2>"]
-    }}
-  }},
-  "notes": "<any additional context>"
-}}"""
+  "host_role": "<which speaker label is the host, e.g., 'Speaker B'>",
+  "speakers": {json.dumps(speaker_template, indent=4)},
+  "notes": "<any additional observations>"
+}}
 
+Replace all placeholder values with actual identified information."""
+
+        result = self._call_llm_for_analysis(prompt, episode_title)
+
+        # Check if analysis returned empty or mostly unknown speakers
+        if retry_with_more_context and self._analysis_needs_retry(result, speaker_labels):
+            logging.warning(f'First pass returned incomplete results, retrying with more context')
+            # Retry with even more text
+            extended_text = transcript_text[:25000] if len(transcript_text) > 25000 else transcript_text
+            extended_prompt = prompt.replace(analysis_text, f"\nFULL TRANSCRIPT (first 25000 chars):\n{extended_text}")
+            result = self._call_llm_for_analysis(extended_prompt, episode_title)
+
+            if self._analysis_needs_retry(result, speaker_labels):
+                logging.error(f'Second pass also returned incomplete results for: {episode_title}')
+
+        return result
+
+    def _analysis_needs_retry(self, result: Dict, speaker_labels: List[str]) -> bool:
+        """
+        Check if analysis result needs retry (too many unknowns or missing speakers).
+
+        Args:
+            result: Analysis result dict
+            speaker_labels: List of expected speaker labels
+
+        Returns:
+            True if retry is needed
+        """
+        speakers = result.get('speakers', {})
+
+        # No speakers identified at all
+        if not speakers:
+            return True
+
+        # Count unknowns
+        unknown_count = 0
+        for label in speaker_labels:
+            info = speakers.get(label, {})
+            name = info.get('name', 'Unknown')
+            if name == 'Unknown' or not name:
+                unknown_count += 1
+
+        # Retry if more than half are unknown
+        return unknown_count > len(speaker_labels) / 2
+
+    def _call_llm_for_analysis(self, prompt: str, episode_title: str) -> Dict:
+        """
+        Call LLM with the analysis prompt.
+
+        Args:
+            prompt: Full prompt for analysis
+            episode_title: Episode title for logging
+
+        Returns:
+            Parsed analysis dict
+        """
         try:
             logging.debug(f'Analyzing speakers for: {episode_title}')
 
@@ -120,30 +312,56 @@ Respond with ONLY valid JSON:
                 contents=[prompt],
                 config=types.GenerateContentConfig(
                     temperature=0.1,  # Low temperature for factual analysis
-                    max_output_tokens=2048
+                    max_output_tokens=8192  # Increased to handle 4+ speakers with evidence
                 )
             )
 
             if not response.text:
+                logging.error(f'Empty response from API for: {episode_title}')
                 raise ValueError("Empty response from API")
 
             # Parse JSON response
             response_text = response.text.strip()
+            logging.debug(f'Raw LLM response (first 500 chars): {response_text[:500]}')
 
             # Handle markdown code blocks
             if response_text.startswith('```'):
                 lines = response_text.split('\n')
-                response_text = '\n'.join(lines[1:-1]) if len(lines) > 2 else response_text
+                # Find the closing ```
+                end_idx = len(lines) - 1
+                for i, line in enumerate(lines[1:], 1):
+                    if line.strip() == '```':
+                        end_idx = i
+                        break
+                response_text = '\n'.join(lines[1:end_idx])
                 if response_text.startswith('json'):
                     response_text = response_text[4:].strip()
 
             analysis = json.loads(response_text)
 
-            logging.info(f'Speaker analysis complete for: {episode_title}')
+            # Log results
+            speakers = analysis.get('speakers', {})
+            identified_count = sum(1 for s in speakers.values() if s.get('name', 'Unknown') != 'Unknown')
+            logging.info(f'Speaker analysis complete for: {episode_title} - identified {identified_count}/{len(speakers)} speakers')
+
+            for label, info in speakers.items():
+                name = info.get('name', 'Unknown')
+                confidence = info.get('confidence', 'unknown')
+                logging.info(f'  {label}: {name} [{confidence}]')
+
             return analysis
 
+        except json.JSONDecodeError as e:
+            logging.error(f'JSON parse error for {episode_title}: {e}')
+            logging.error(f'Response text: {response_text[:1000] if response_text else "empty"}')
+            return {
+                "podcast_format": "unknown",
+                "host_role": None,
+                "speakers": {},
+                "notes": f"JSON parse failed: {str(e)}"
+            }
         except Exception as e:
-            logging.error(f'Error analyzing speakers: {e}')
+            logging.error(f'Error analyzing speakers for {episode_title}: {e}')
             return {
                 "podcast_format": "unknown",
                 "host_role": None,
