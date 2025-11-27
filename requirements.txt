@@ -1,0 +1,22 @@
+# Requirements for download_episodes.py
+feedparser>=6.0.10
+requests>=2.31.0
+python-dotenv>=1.0.0
+python-dateutil>=2.8.2
+
+# Requirements for transcribe_episodes.py
+# (uses requests for AssemblyAI API)
+pydub>=0.25.1  # For audio extraction (optional but recommended)
+
+# Requirements for search_transcripts.py and search_transcripts_gui.py
+google-generativeai>=0.8.0
+
+# Requirements for search_transcripts_gui_filesearch.py (File Search API)
+google-genai>=1.52.0
+
+# Requirements for search_transcripts_tui.py
+textual>=0.50.0
+
+# Requirements for citation_scorer.py (OpenAI-based citation scoring)
+openai>=1.0.0
+numpy>=1.24.0

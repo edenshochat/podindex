@@ -1,0 +1,27 @@
+[build-system]
+requires = ["briefcase"]
+
+[tool.briefcase]
+project_name = "Transcript Chat"
+bundle = "com.transcriptchat"
+version = "1.0.0"
+url = "https://github.com/example/transcript-chat"
+license.file = "LICENSE"
+author = "Eden"
+author_email = "eden@example.com"
+
+[tool.briefcase.app.transcriptchat]
+formal_name = "Transcript Chat"
+description = "Interactive GUI for searching podcast transcripts using Google Gemini AI"
+icon = "src/transcriptchat/resources/icon"
+sources = ["src/transcriptchat"]
+requires = [
+    "google-genai>=1.52.0",
+    "python-dotenv>=1.0.0",
+]
+
+[tool.briefcase.app.transcriptchat.macOS]
+requires = []
+# Use system Python which includes tkinter
+system_requires = []
+use_system_python = true
