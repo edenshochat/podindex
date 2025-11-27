@@ -49,6 +49,7 @@ logs/
 transcripts/
 transcripts-with_id/
 speaker_id/
+podcast_output/
 
 # Briefcase/packaging
 src/
