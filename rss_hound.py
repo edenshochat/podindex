@@ -35,8 +35,20 @@ import feedparser
 import requests
 from dateutil import parser as date_parser
 
-# Load environment variables
-load_dotenv()
+# Load environment variables - handle PyInstaller bundle
+def get_resource_path(relative_path):
+    """Get absolute path to resource, works for dev and for PyInstaller bundle."""
+    if hasattr(sys, '_MEIPASS'):
+        # Running as PyInstaller bundle
+        return os.path.join(sys._MEIPASS, relative_path)
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), relative_path)
+
+# Try to load .env from bundle first, then from current directory
+env_path = get_resource_path('.env')
+if os.path.exists(env_path):
+    load_dotenv(env_path)
+else:
+    load_dotenv()  # Fallback to default behavior
 
 # Configure logging
 logging.basicConfig(
@@ -1354,6 +1366,92 @@ class RSSHoundApp:
         with open(json_path, 'w', encoding='utf-8') as f:
             json.dump(result, f, indent=2, ensure_ascii=False)
 
+    def _load_existing_episodes_data(self, episodes_file: Path) -> Dict[str, Dict]:
+        """Load existing episode data from episodes.txt file.
+
+        Parses the structured text file and returns a dict keyed by episode title.
+
+        Returns:
+            Dict mapping episode title to episode data dict
+        """
+        if not episodes_file.exists():
+            return {}
+
+        existing_data = {}
+
+        try:
+            with open(episodes_file, 'r', encoding='utf-8') as f:
+                content = f.read()
+
+            # Parse episode sections
+            import re
+
+            # Find all episode blocks: "Episode N: Title" followed by data until next episode or end
+            episode_pattern = r'Episode (\d+): (.+?)\n-{20,}\n(.*?)(?=\nEpisode \d+:|={40,}|$)'
+            matches = re.findall(episode_pattern, content, re.DOTALL)
+
+            for match in matches:
+                ep_index = int(match[0])
+                ep_title = match[1].strip()
+                ep_content = match[2].strip()
+
+                ep_data = {
+                    'index': ep_index,
+                    'title': ep_title,
+                    'published': None,
+                    'status': None,
+                    'transcript': None,
+                    'enriched': None,
+                    'speakers': {},
+                    'needs_enrichment': False
+                }
+
+                # Parse fields from content
+                for line in ep_content.split('\n'):
+                    line = line.strip()
+                    if line.startswith('Published:'):
+                        ep_data['published'] = line.replace('Published:', '').strip()
+                    elif line.startswith('Status:'):
+                        ep_data['status'] = line.replace('Status:', '').strip()
+                    elif line.startswith('Transcript:'):
+                        ep_data['transcript'] = line.replace('Transcript:', '').strip()
+                    elif line.startswith('Enriched:'):
+                        ep_data['enriched'] = line.replace('Enriched:', '').strip()
+                    elif line.startswith('Speaker ') and ':' in line:
+                        # Parse speaker line like "Speaker A: Name (Role) [confidence: high]"
+                        speaker_match = re.match(r'(Speaker \w+): (.+?)(?:\s+\[confidence: (\w+)\])?$', line)
+                        if speaker_match:
+                            label = speaker_match.group(1)
+                            name_role = speaker_match.group(2)
+                            confidence = speaker_match.group(3) or 'unknown'
+
+                            # Parse name and role
+                            role_match = re.match(r'(.+?)\s*\((.+)\)$', name_role)
+                            if role_match:
+                                name = role_match.group(1).strip()
+                                role = role_match.group(2).strip()
+                            else:
+                                name = name_role.strip()
+                                role = ''
+
+                            if name != 'UNIDENTIFIED':
+                                ep_data['speakers'][label] = {
+                                    'name': name,
+                                    'role': role,
+                                    'confidence': confidence,
+                                    'evidence': []
+                                }
+                    elif '** NEEDS' in line:
+                        ep_data['needs_enrichment'] = True
+
+                # Use title as key for merging
+                existing_data[ep_title] = ep_data
+
+        except Exception as e:
+            logging.warning(f'Could not parse existing episodes.txt: {e}')
+
+        return existing_data
+
     def _update_episodes_file(self, completed_episodes: List[Episode], lock: threading.Lock):
         """Update the shared episodes.txt with speaker information.
 
@@ -1361,12 +1459,46 @@ class RSSHoundApp:
         1. A summary of all processed episodes
         2. Cross-episode context for speaker identification
         3. Input for re-enrichment cycles (especially for unidentified speakers)
+
+        ADDITIVE BEHAVIOR: Merges with existing data, new runs take precedence.
         """
         with self.episodes_file_lock:
             episodes_file = Path(self.target_dir_var.get()) / "episodes.txt"
 
+            # Load existing episode data
+            existing_data = self._load_existing_episodes_data(episodes_file)
+
             with lock:
-                sorted_episodes = sorted(completed_episodes, key=lambda e: e.index)
+                new_episodes = {ep.title: ep for ep in completed_episodes}
+
+            # Merge: new data takes precedence, keep existing episodes not in current run
+            all_episode_titles = set(existing_data.keys()) | set(new_episodes.keys())
+
+            # Build merged episode list
+            merged_episodes = []
+            for title in all_episode_titles:
+                if title in new_episodes:
+                    # Use new data (takes precedence)
+                    merged_episodes.append(new_episodes[title])
+                else:
+                    # Keep existing data - convert to pseudo-Episode for consistent handling
+                    old = existing_data[title]
+                    pseudo_ep = Episode(
+                        index=old['index'],
+                        title=old['title'],
+                        url='',  # Not stored in episodes.txt
+                        pub_date=datetime.strptime(old['published'], '%Y-%m-%d') if old.get('published') else None,
+                    )
+                    pseudo_ep.status = EpisodeStatus.COMPLETE if old.get('status') == 'COMPLETE' else EpisodeStatus.PENDING
+                    pseudo_ep.speakers = old.get('speakers', {})
+                    if old.get('transcript'):
+                        pseudo_ep.transcript_path = Path(self.target_dir_var.get()) / 'transcriptions' / old['transcript']
+                    if old.get('enriched'):
+                        pseudo_ep.enriched_path = Path(self.target_dir_var.get()) / old['enriched']
+                    merged_episodes.append(pseudo_ep)
+
+            # Sort by index
+            sorted_episodes = sorted(merged_episodes, key=lambda e: e.index)
 
             # Count statistics
             total_speakers_identified = 0

@@ -349,6 +349,9 @@ When answering questions:
         self.sidebar_content = None
         self.collapse_button = None
 
+        # Active metadata filter for episode selection (None = all episodes)
+        self.active_metadata_filter = None
+
         # Color scheme - Light Mode
         self.colors = {
             'bg': '#ffffff',           # White background
@@ -538,6 +541,75 @@ When answering questions:
         except Exception as e:
             logging.error(f'save_store_cache: Error saving cache: {e}', exc_info=True)
 
+    def _extract_episode_metadata(self, filename, index):
+        """Extract metadata from episode filename for File Search filtering.
+
+        Parses filenames like:
+        - "001_Episode_Title" -> episode_number=1
+        - "2024-01-15_Episode" -> publish_date=2024-01-15
+        - "Episode Title" -> just episode_name
+
+        Args:
+            filename: The episode filename (without extension)
+            index: The index in the transcripts list (0-based)
+
+        Returns:
+            List of metadata dicts with key/string_value or key/numeric_value
+        """
+        import re
+
+        metadata = [
+            {'key': 'episode_name', 'string_value': filename},
+            {'key': 'episode_index', 'numeric_value': index}
+        ]
+
+        # Try to extract episode number from prefix (e.g., "001_", "1_", "EP01_")
+        episode_num_match = re.match(r'^(?:EP)?(\d+)[_\-\s]', filename, re.IGNORECASE)
+        if episode_num_match:
+            episode_num = int(episode_num_match.group(1))
+            metadata.append({'key': 'episode_number', 'numeric_value': episode_num})
+            logging.debug(f'_extract_episode_metadata: Extracted episode_number={episode_num} from {filename}')
+
+        # Try to extract date from prefix (e.g., "2024-01-15_", "20240115_")
+        date_match = re.match(r'^(\d{4}[-_]?\d{2}[-_]?\d{2})[_\-\s]', filename)
+        if date_match:
+            date_str = date_match.group(1).replace('_', '-')
+            # Normalize to YYYY-MM-DD format
+            if len(date_str) == 8:  # 20240115 format
+                date_str = f'{date_str[:4]}-{date_str[4:6]}-{date_str[6:8]}'
+            metadata.append({'key': 'publish_date', 'string_value': date_str})
+            logging.debug(f'_extract_episode_metadata: Extracted publish_date={date_str} from {filename}')
+
+        return metadata
+
+    def _build_metadata_filter(self, selected_indices):
+        """Build a metadata_filter string for File Search from selected episode indices.
+
+        Uses the episode_index metadata field to filter results to only selected episodes.
+        Filter syntax follows google.aip.dev/160 list filter standards.
+
+        Args:
+            selected_indices: List of episode indices to include
+
+        Returns:
+            Filter string like 'episode_index=0 OR episode_index=1 OR episode_index=5'
+            or None if all episodes are selected
+        """
+        if selected_indices is None or len(selected_indices) == len(self.transcripts):
+            # All episodes selected, no filter needed
+            return None
+
+        if not selected_indices:
+            logging.warning('_build_metadata_filter: No episodes selected, returning None')
+            return None
+
+        # Build OR filter for selected episode indices
+        filter_parts = [f'episode_index={idx}' for idx in selected_indices]
+        filter_str = ' OR '.join(filter_parts)
+
+        logging.debug(f'_build_metadata_filter: Built filter for {len(selected_indices)} episodes: {filter_str[:100]}...')
+        return filter_str
+
     def create_file_search_store(self):
         """Create a new File Search store for transcripts."""
         try:
@@ -630,10 +702,11 @@ When answering questions:
                             'display_name': filename,
                             'chunking_config': {
                                 'white_space_config': {
-                                    'max_tokens_per_chunk': 500,  # Larger chunks for podcast transcripts
-                                    'max_overlap_tokens': 50
+                                    'max_tokens_per_chunk': 1000,  # Larger chunks for podcast transcripts (conversations need more context)
+                                    'max_overlap_tokens': 150  # More overlap to preserve speaker transitions
                                 }
-                            }
+                            },
+                            'custom_metadata': self._extract_episode_metadata(filename, idx)
                         }
                     )
                 finally:
@@ -798,7 +871,8 @@ When answering questions:
                             types.Tool(
                                 file_search=types.FileSearch(
                                     file_search_store_names=[self.file_search_store_name],
-                                    top_k=10  # Number of source chunks to retrieve (default: 5, max: 100)
+                                    top_k=20,  # More chunks for comprehensive podcast search across episodes
+                                    metadata_filter=self.active_metadata_filter  # Filter to selected episodes (None = all)
                                 )
                             )
                         ],
@@ -2869,7 +2943,7 @@ When answering questions:
         thread.start()
 
     def reload_selected_episodes(self):
-        """Reload File Search store with only selected episodes."""
+        """Apply episode filter using metadata_filter (no re-upload needed)."""
         selected_indices = self.get_selected_episodes()
 
         if not selected_indices:
@@ -2879,47 +2953,23 @@ When answering questions:
             )
             return
 
-        self.log_message('\n' + '=' * 80, msg_type='separator')
-        self.log_message(f'🔄 Reloading with {len(selected_indices)} selected episodes...', msg_type='system')
-        self.log_message('=' * 80, msg_type='separator')
+        # Build metadata filter from selected episodes
+        new_filter = self._build_metadata_filter(selected_indices)
+        self.active_metadata_filter = new_filter
 
-        self.update_status(f'Reloading {len(selected_indices)} episodes...', is_busy=True)
+        # Log the change
+        if new_filter is None:
+            self.log_message(f'🔍 Filter cleared - searching all {len(self.transcripts)} episodes', msg_type='system')
+            self.update_status(f'Ready | All {len(self.transcripts)} episodes', is_busy=False)
+        else:
+            episode_names = [self.transcripts[i]['filename'] for i in selected_indices[:3]]
+            preview = ', '.join(episode_names)
+            if len(selected_indices) > 3:
+                preview += f' (+{len(selected_indices) - 3} more)'
+            self.log_message(f'🔍 Filter applied - searching {len(selected_indices)} episodes: {preview}', msg_type='system')
+            self.update_status(f'Ready | {len(selected_indices)} of {len(self.transcripts)} episodes filtered', is_busy=False)
 
-        # Run reload in background thread
-        def reload_thread():
-            try:
-                # Delete existing File Search store if it exists
-                if self.file_search_store_name:
-                    try:
-                        logging.debug(f'reload_selected_episodes: Deleting old store {self.file_search_store_name}')
-                        self.client.file_search_stores.delete(
-                            name=self.file_search_store_name,
-                            config={'force': True}
-                        )
-                        self.root.after(0, lambda: self.log_message('✓ Deleted old File Search store', msg_type='system'))
-                    except Exception as e:
-                        logging.warning(f'reload_selected_episodes: Error deleting store: {e}')
-                    self.file_search_store_name = None
-                    self.file_search_store = None
-
-                # Upload only selected transcripts to new store
-                if not self.upload_selected_transcripts(selected_indices):
-                    self.root.after(0, lambda: messagebox.showerror('Upload Failed', 'Failed to upload selected transcripts.'))
-                    return
-
-                # Reset episode list after upload to ensure clean state
-                self.root.after(0, lambda: self.populate_episode_list())
-
-                self.root.after(0, lambda: self.log_message(f'✓ Loaded {len(selected_indices)} episodes successfully\n', msg_type='system'))
-                self.root.after(0, lambda: self.update_status(f'Ready | {len(selected_indices)} of {len(self.transcripts)} episodes loaded', is_busy=False))
-
-            except Exception as e:
-                logging.error(f'reload_selected_episodes: Error: {e}', exc_info=True)
-                self.root.after(0, lambda: self.log_message(f'✗ Error: {e}\n', msg_type='system'))
-                self.root.after(0, lambda: self.update_status('Error loading episodes', is_busy=False))
-
-        thread = threading.Thread(target=reload_thread, daemon=True)
-        thread.start()
+        logging.info(f'reload_selected_episodes: Applied metadata filter for {len(selected_indices)} episodes')
 
     def run(self):
         """Start the GUI."""
